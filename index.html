@@ -815,7 +815,7 @@ Dietary fibre    3.3g     11.0g"></textarea>
 (function(){
 "use strict";
 
-var VERSION = "4.3.1";
+var VERSION = "4.3.2";
 var NOVA = ["", "ANIMAL", "PLANT", "SUGAR & SALT", "INDUSTRIAL", "MOUTHFEEL", "PRESERVATIVE", "COLOUR & FLAVOUR"];
 var DIRTY = [4,5,6,7];
 var OLD2NEW = {1:2,2:3,3:4,4:4};
@@ -1735,7 +1735,9 @@ function commitFood(){
   $("foodModal").className = "modal";
   render();
 }
-function newId(){ return Date.now() + "" + Math.floor(Math.random()*1000); }
+// counter keeps IDs unique when several rows are added in the same millisecond
+var idSeq = 0;
+function newId(){ return Date.now() + "-" + (idSeq++) + "-" + Math.floor(Math.random()*1e6); }
 var stale = false;
 function flash(el){
   el.style.outline = "1px solid var(--bad)";
@@ -1838,7 +1840,7 @@ document.addEventListener("keydown", function(e){
     return;
   }
   if (e.key === "Escape"){
-    if ($("scanModal").className.indexOf("on") >= 0){ closeScan(); return; }
+    if ($("scanModal").className.indexOf("on") >= 0){ cancelScan(); return; }
     if ($("weightModal").className.indexOf("on") >= 0){ $("weightModal").className = "modal"; return; }
     if ($("editModal").className.indexOf("on") >= 0){ $("editModal").className = "modal"; editing = null; return; }
     $("foodModal").className = "modal";
@@ -2220,7 +2222,9 @@ function closeScan(){
     scanner = null;
   }
 }
-$("scanX").onclick = closeScan;
+// cancel (X / Escape) forgets the scan so it cannot leak into the next manual food
+function cancelScan(){ scanned = null; scannedAdds = []; scannedCats = [2]; closeScan(); }
+$("scanX").onclick = cancelScan;
 
 $("manGo").onclick = function(){
   var code = $("manIn").value.replace(/[^0-9]/g, "");
@@ -2326,7 +2330,7 @@ function onScan(text){
   if (localHit){
     closeScan();
     if (localHit.g){
-      picked = localHit; pickedPrep = null;
+      picked = localHit; pickedPrep = null; scanned = null;
       tab("list");
       $("qG").value = r(localHit.g);
       syncGramsRow();
@@ -3300,8 +3304,12 @@ function renderSyncState(){
   else el.textContent = cfg.last ? "OK " + hhmm(cfg.last) : "CONNECTED";
 }
 
+// iOS keeps the page alive overnight: if you were on today when it hid, come back to the new today
+var hidOnToday = false;
 document.addEventListener("visibilitychange", function(){
-  if (!document.hidden && connected()) sync(true);
+  if (document.hidden){ hidOnToday = viewDate === todayKey(); return; }
+  if (hidOnToday && viewDate !== todayKey()){ viewDate = todayKey(); render(); }
+  if (connected()) sync(true);
 });
 window.addEventListener("online", function(){ if (connected()) sync(true); });
 
