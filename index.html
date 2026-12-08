@@ -740,7 +740,12 @@ input[type=checkbox]:checked{box-shadow:none}
       <div class="hint" id="scanMsg" style="margin-top:0;margin-bottom:10px">Point the camera at the barcode.</div>
 
       <div id="codePane">
-        <div id="reader" style="width:100%;min-height:180px;border:1px solid var(--line-faint)"></div>
+        <div id="readerWrap" style="height:240px;overflow:hidden;border:1px solid var(--line-faint);border-radius:var(--r)">
+          <div id="reader" style="width:300%;min-height:540px;transform:scale(0.33333);transform-origin:0 0"></div>
+        </div>
+        <div id="readerFile" style="display:none"></div>
+        <input type="file" id="codeFile" accept="image/*" capture="environment" style="display:none">
+        <button class="btn full" id="codePhoto" style="margin-top:9px">TAKE A PHOTO OF THE BARCODE</button>
         <div style="margin-top:9px">
           <div class="fld"><label>OR TYPE THE NUMBER</label>
             <div style="display:flex;gap:5px">
@@ -815,7 +820,7 @@ Dietary fibre    3.3g     11.0g"></textarea>
 (function(){
 "use strict";
 
-var VERSION = "4.3.2";
+var VERSION = "4.4.0";
 var NOVA = ["", "ANIMAL", "PLANT", "SUGAR & SALT", "INDUSTRIAL", "MOUTHFEEL", "PRESERVATIVE", "COLOUR & FLAVOUR"];
 var DIRTY = [4,5,6,7];
 var OLD2NEW = {1:2,2:3,3:4,4:4};
@@ -2293,24 +2298,95 @@ function openScan(target){
   missedCode = null;
   setScanMsg("Loading scanner...", false);
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    setScanMsg("No camera access in this browser. Type the barcode number below instead.", true);
+    setScanMsg("No live camera in this browser. Take a photo or type the barcode number below instead.", true);
     return;
   }
   loadLib().then(function(){
-    setScanMsg("Point the camera at the barcode.", false);
-    scanner = new window.Html5Qrcode("reader");
+    setScanMsg("Fill the box with the barcode, then pull back until it's sharp. Still blurry? Take a photo instead.", false);
+    scanner = new window.Html5Qrcode("reader", { verbose: false, formatsToSupport: barFormats(),
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
     return scanner.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 240, height: 140 } },
+      { fps: 15, qrbox: scanBox,
+        // a sharper feed lets it read from 20 cm, past the iPhone main camera's closest focus
+        videoConstraints: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } },
       onScan,
       function(){}
     );
-  })["catch"](function(e){
+  }).then(afterStart)["catch"](function(e){
     var m = e && e.message ? e.message : "scanner failed";
     if (/permission|NotAllowed/i.test(m)) m = "Camera permission was refused. Allow it in your browser settings, or type the numbers in manually.";
     setScanMsg(m, true);
   });
 }
+
+// supermarket codes only: fewer formats to try per frame means faster, cleaner reads
+function barFormats(){
+  var F = window.Html5QrcodeSupportedFormats;
+  return F ? [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E] : undefined;
+}
+// The library decodes each frame at the box's on-screen size. #reader is laid out 3x wide and
+// scaled down to a third, so the box is ~1000 px and frames decode near full camera resolution.
+// centre the scaled-down view on the box inside the fixed-height window
+function fitReader(){
+  var vh = $("reader").offsetHeight / 3, wh = $("readerWrap").offsetHeight;
+  $("reader").style.transform = "translateY(" + Math.round((wh - vh) / 2) + "px) scale(0.33333)";
+}
+function afterStart(){
+  fitReader();
+  var v = $("reader").querySelector("video");
+  if (v){ v.addEventListener("loadedmetadata", fitReader); v.addEventListener("resize", fitReader); }
+  // 2x camera zoom where the browser allows it (iOS 17+), so the barcode reads from further back
+  try {
+    var cap = scanner && scanner.getRunningTrackCapabilities();
+    if (cap && cap.zoom && cap.zoom.max >= 2)
+      scanner.applyVideoConstraints({ advanced: [{ zoom: 2 }] })["catch"](function(){});
+  } catch(e){}
+}
+function scanBox(w, h){
+  var bw = Math.floor(w * 0.9);
+  return { width: bw, height: Math.max(60, Math.min(Math.floor(h * 0.6), Math.floor(bw * 0.55), 600)) };
+}
+function shrinkPhoto(file, max){
+  return new Promise(function(res, rej){
+    var url = URL.createObjectURL(file), im = new Image();
+    im.onload = function(){
+      var k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      var cv = document.createElement("canvas");
+      cv.width = Math.round(im.naturalWidth * k); cv.height = Math.round(im.naturalHeight * k);
+      cv.getContext("2d").drawImage(im, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      cv.toBlob(function(b){ b ? res(new File([b], "barcode.jpg", { type: "image/jpeg" })) : rej(new Error("photo")); }, "image/jpeg", 0.92);
+    };
+    im.onerror = function(){ URL.revokeObjectURL(url); rej(new Error("photo")); };
+    im.src = url;
+  });
+}
+var fileScanner = null;
+// full-size iPhone photos (12 MP+) decode slowly and poorly, so try a large copy then a small one
+function tryPhoto(file, sizes){
+  return shrinkPhoto(file, sizes[0]).then(function(small){
+    return fileScanner.scanFile(small, false);
+  })["catch"](function(e){
+    if (sizes.length > 1) return tryPhoto(file, sizes.slice(1));
+    throw e;
+  });
+}
+$("codePhoto").onclick = function(){ $("codeFile").click(); };
+$("codeFile").onchange = function(){
+  var file = this.files && this.files[0];
+  this.value = "";
+  if (!file) return;
+  setScanMsg("Reading the barcode from the photo...", false);
+  loadLib().then(function(){
+    if (!fileScanner) fileScanner = new window.Html5Qrcode("readerFile", { verbose: false, formatsToSupport: barFormats() });
+    return tryPhoto(file, [1600, 1000]);
+  }).then(function(code){
+    if ($("scanModal").className.indexOf("on") >= 0) onScan(code);
+  })["catch"](function(){
+    setScanMsg("Couldn't find a barcode in that photo. Fill the frame with it, keep it level and sharp, or type the number below.", true);
+  });
+};
 
 function onScan(text){
   if (scanner){
